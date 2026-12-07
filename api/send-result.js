@@ -29,7 +29,7 @@ module.exports = async (req, res) => {
 
   const nombre = `${NOMBRES[arch]} (The ${arch})`;
   const tagline = text(b.archetypeTagline, 200);
-  const html = `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:28px;background:#FFF7EE;color:#231F20">
+  const html = `<div style="font-family:'DM Sans',-apple-system,'Helvetica Neue',Helvetica,sans-serif;max-width:560px;margin:0 auto;padding:28px;background:#FFF7EE;color:#231F20">
   <p style="font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#2642FF;margin:0 0 16px">Blumaa · Quiz de Arquetipos</p>
   <h1 style="font-size:26px;line-height:1.2;margin:0 0 8px;color:#452925">${esc(nombre)}</h1>
   ${tagline ? `<p style="font-style:italic;margin:0 0 20px">${esc(tagline)}</p>` : ''}
