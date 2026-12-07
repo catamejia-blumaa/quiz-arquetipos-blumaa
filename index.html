@@ -516,7 +516,7 @@
     <div id="result-card"></div>
     <div class="result-actions">
       <button class="btn-primary" onclick="sendResultEmail()">Enviar por correo</button>
-      <button class="btn-secondary" onclick="window.print()">Descargar PDF</button>
+      <button class="btn-secondary" onclick="downloadPdf()">Descargar PDF</button>
     </div>
     <div class="email-status" id="email-status"></div>
     <div class="nav-row" style="margin-top:1rem">
@@ -1141,39 +1141,61 @@ function computeAndSend(){
   };
   archetypes.forEach(function(a){ payload.scores[a]=Math.round(scores[a]*10); });
   lastResultPayload=payload;
+  pdfPromise=null;
   document.getElementById('result-card').innerHTML = buildResultCardHtml(sorted, scores);
   showScreen('screen-result');
 
-  captureResultPdfBase64().then(function(pdfBase64){
-    if(pdfBase64) payload.pdfBase64 = pdfBase64;
-    lastResultPayload = payload;
-    fetch(APPS_SCRIPT_URL, {
-      method: 'POST',
-      mode: 'no-cors',
-      headers: {'Content-Type':'application/json'},
-      body: JSON.stringify(payload)
-    }).catch(function(){});
-  });
+  // Google Sheet: solo la fila. El correo con PDF sale por /api/send-result (skipEmail evita un correo duplicado desde Apps Script).
+  fetch(APPS_SCRIPT_URL, {
+    method: 'POST',
+    mode: 'no-cors',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify(Object.assign({}, payload, {skipEmail:true}))
+  }).catch(function(){});
+  sendResultEmail();
 }
 
-function captureResultPdfBase64(){
-  return new Promise(function(resolve){
-    if(typeof html2pdf === 'undefined'){ resolve(null); return; }
-    var el = document.getElementById('result-card');
-    var opt = {
-      margin: [10,10,10,10],
-      filename: 'resultado-arquetipo.pdf',
-      image: { type: 'jpeg', quality: 0.92 },
-      html2canvas: { scale: 1.5, useCORS: true, backgroundColor: '#ffffff' },
-      jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
-      pagebreak: { mode: ['avoid-all', 'css', 'legacy'] }
-    };
-    html2pdf().set(opt).from(el).outputPdf('datauristring').then(function(pdfDataUri){
-      resolve(pdfDataUri.split(',')[1]);
-    }).catch(function(err){
-      console.error('Error generando PDF:', err);
-      resolve(null);
-    });
+var pdfPromise=null;
+// PDF de una sola página larga con el ancho de la pantalla: sin cortes y con los mismos visuales.
+function buildPdfBase64(){
+  if(pdfPromise) return pdfPromise;
+  pdfPromise=new Promise(function(resolve){
+    if(typeof html2pdf === 'undefined'){ pdfPromise=null; resolve(null); return; }
+    var el=document.getElementById('result-card');
+    var w=el.offsetWidth, h=el.scrollHeight, pad=10;
+    var mm=function(px){ return px*25.4/96; };
+    // Vercel limita el body a 4.5 MB: si el PDF no cabe, baja escala y calidad.
+    var tries=[[2,0.92],[1.5,0.85],[1.2,0.8]];
+    (function attempt(i){
+      var scale=Math.min(tries[i][0], Math.sqrt(16e6/(w*h)), 16000/h);
+      html2pdf().set({
+        margin: pad,
+        image: { type: 'jpeg', quality: tries[i][1] },
+        html2canvas: { scale: scale, useCORS: true, backgroundColor: '#ffffff' },
+        jsPDF: { unit: 'mm', format: [mm(w)+2*pad, mm(h+40)+2*pad], orientation: 'portrait' },
+        pagebreak: { mode: ['css'] }
+      }).from(el).outputPdf('datauristring').then(function(uri){
+        var b64=uri.split(',')[1];
+        if(b64.length>3.9e6 && i<tries.length-1) attempt(i+1); else resolve(b64);
+      }).catch(function(err){
+        console.error('Error generando PDF:', err);
+        pdfPromise=null;
+        resolve(null);
+      });
+    })(0);
+  });
+  return pdfPromise;
+}
+
+function downloadPdf(){
+  buildPdfBase64().then(function(b64){
+    if(!b64){ alert('No se pudo generar el PDF. Intenta de nuevo.'); return; }
+    var bin=atob(b64), bytes=new Uint8Array(bin.length);
+    for(var i=0;i<bin.length;i++) bytes[i]=bin.charCodeAt(i);
+    var a=document.createElement('a');
+    a.href=URL.createObjectURL(new Blob([bytes],{type:'application/pdf'}));
+    a.download='resultado-arquetipo-'+(brandName.replace(/[^\w-]+/g,'-')||'blumaa')+'.pdf';
+    a.click();
   });
 }
 
@@ -1589,24 +1611,26 @@ function buildResultCardHtml(sorted, scores){
 function sendResultEmail(){
   var status=document.getElementById('email-status');
   status.className='email-status';
-  status.textContent='Enviando...';
+  status.textContent='Preparando tu PDF y enviándolo...';
   status.style.display='block';
-  var payload=lastResultPayload||{};
-  payload.resend=true;
-  fetch(APPS_SCRIPT_URL, {
-    method: 'POST',
-    mode: 'no-cors',
-    headers: {'Content-Type':'application/json'},
-    body: JSON.stringify(payload)
+  var p=lastResultPayload||{};
+  buildPdfBase64().then(function(pdf){
+    if(!pdf) throw new Error('No se generó el PDF');
+    return fetch('/api/send-result', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({email:p.email, brandName:p.brandName, primaryArchetype:p.primaryArchetype, archetypeTagline:p.archetypeTagline, pdfBase64:pdf})
+    });
   })
-    .then(function(){
+    .then(function(r){
+      if(!r.ok) throw new Error('HTTP '+r.status);
       status.className='email-status ok';
       status.textContent='Resultado enviado a '+userEmail+'. Revisa tu bandeja de entrada.';
     })
     .catch(function(err){
       status.className='email-status err';
-      status.textContent='No se pudo enviar el correo. Intenta de nuevo o contacta a Blumaa.';
-      console.error('Error al reenviar resultado:', err);
+      status.textContent='No se pudo enviar el correo. Intenta de nuevo con "Enviar por correo" o escríbenos a hello@blumaagrowth.com.';
+      console.error('Error al enviar resultado:', err);
     });
 }
 
